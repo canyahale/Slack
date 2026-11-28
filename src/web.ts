@@ -51,7 +51,7 @@ export function startWeb() {
     .st-lens-label { font-size: 12px; letter-spacing: .1em; color: #a3a3a3; text-transform: uppercase; margin-bottom: 8px; }
     .st-lens { background: #0a0f0a; border: 2px solid #2e7d32; border-radius: 12px; color: #7dff8a; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.55; padding: 16px; white-space: pre; overflow-x: auto; min-height: 120px; }
     .st-steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
-    .st-step { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid #333; color: #a3a3a3; }
+    .st-step { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid #333; color: #a3a3a3; background: transparent; font-family: inherit; cursor: pointer; }
     .st-step.on { background: #4ade80; color: #111; border-color: #4ade80; font-weight: 700; }
     .st-thread-meta { font-size: 13px; color: #a3a3a3; margin-bottom: 6px; }
     .st-thread-text { font-size: 18px; line-height: 1.5; margin: 0; }
@@ -81,6 +81,19 @@ export function startWeb() {
       case 'done':
         return `DEMO MODE\nNot sent to Slack.\nNo workspace connected.\nAudit #${auditNo}\n------------------------------------------\nConnect Slack to send live.\n\nTap: next thread\n2x tap: exit`
     }
+  }
+
+  function goTo(target: Step) {
+    // The step pills at the top are buttons: tapping one jumps to that step.
+    // Later steps need a draft first, so fill in the test-clip reply if
+    // the user jumps straight there without recording one.
+    if (timer) { clearInterval(timer); timer = null }
+    if ((target === 'draft' || target === 'sending' || target === 'done') && !draft) {
+      draft = TEST_CLIP_TRANSCRIPT
+    }
+    if (target === 'sending') undoLeft = 5
+    step = target
+    render()
   }
 
   function render() {
@@ -145,7 +158,7 @@ export function startWeb() {
         <span class="st-badge">DEMO MODE &middot; NOT SENT TO SLACK</span>
         <h1 class="st-title">Slack Triage</h1>
         <p class="st-sub">The one Slack thread that needs you, answered from your Even G2 glasses &mdash; by voice, with one tap to send.</p>
-        <div class="st-steps">${STEPS.map((s) => `<span class="st-step${s.id === step ? ' on' : ''}">${s.label}</span>`).join('')}</div>
+        <div class="st-steps">${STEPS.map((s) => `<button type="button" class="st-step${s.id === step ? ' on' : ''}" data-step="${s.id}">${s.label}</button>`).join('')}</div>
         <div class="st-lens-label">What the glasses show &middot; 576 &times; 288 lens</div>
         <div class="st-lens">${lensText()}</div>
         <div style="height:16px"></div>
@@ -167,6 +180,9 @@ export function startWeb() {
       const el = document.getElementById(id)
       if (el) el.addEventListener('click', fn)
     }
+    document.querySelectorAll<HTMLButtonElement>('.st-step').forEach((btn) => {
+      btn.addEventListener('click', () => goTo(btn.dataset.step as Step))
+    })
     on('st-voice', () => { step = 'listening'; render() })
     on('st-cancel', () => { step = 'brief'; render() })
     on('st-rerecord', () => { step = 'listening'; render() })
