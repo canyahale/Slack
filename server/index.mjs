@@ -1,10 +1,14 @@
 // Slack Triage backend — small Node server (no dependencies).
-// Holds the Slack token (env only, NEVER committed) and runs speech-to-text.
+// Holds no Slack token: the token lives in the registered custom.slack
+// connection and reaches Slack only through the connector helper
+// (~/workspace/custom-connectors/custom.slack/bin/slack-api.py), which
+// places an authd surrogate where Slack reads the key. NEVER put the
+// token in env, a file, a log or a command argument.
 // The Even app talks to this server only; Slack's API is never called from the glasses.
 //
 // Modes:
-//   LIVE — SLACK_BOT_TOKEN is set: reads real Slack threads, sends real chat.postMessage.
-//   DEMO — no token: serves canned demo data and labels every send as demo (never faked as sent).
+//   LIVE — the connector helper exists: reads real Slack threads, sends real chat.postMessage.
+//   DEMO — no helper: serves canned demo data and labels every send as demo (never faked as sent).
 //
 // STT: local whisper.cpp (offline). If OPENAI_API_KEY is set it is used instead;
 // otherwise the bundled whisper.cpp binary + ggml-tiny.bin model are used.
@@ -17,13 +21,14 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 8787)
-const SLACK_TOKEN = process.env.SLACK_BOT_TOKEN || ''
 const OPENAI_KEY = process.env.OPENAI_API_KEY || ''
 const CHANNELS = (process.env.SLACK_CHANNELS || '').split(',').map((s) => s.trim()).filter(Boolean)
 const DM_USERS = (process.env.SLACK_DM_USERS || '').split(',').map((s) => s.trim()).filter(Boolean)
-// SLACK_API_BASE is overridable for testing only (a local stub can stand in for
-// slack.com so the live send path is provable without a real workspace).
-const SLACK_API_BASE = process.env.SLACK_API_BASE || 'https://slack.com/api'
+// The Slack connector helper. Its requests carry an authd surrogate that is
+// swapped for the real token only on an approved request to slack.com.
+// Overridable for testing (SLACK_HELPER). No token is ever read from env.
+const SLACK_HELPER = process.env.SLACK_HELPER || path.resolve(__dirname, '../../custom-connectors/custom.slack/bin/slack-api.py')
+// The connector helper is the only Slack path now; there is no stub override.
 const HOLD_MS = 5000 // 5-second undo window; the message is only sent after it passes
 const WHISPER_BIN = path.join(__dirname, 'stt', 'whisper.cpp-1.9.6', 'build', 'bin', 'whisper-cli')
 // Model selection: tiny is the default because it transcribed the verified test
@@ -34,7 +39,7 @@ const WHISPER_MODEL = process.env.WHISPER_MODEL || path.join(__dirname, 'stt', '
 const TEST_CLIP = path.join(__dirname, 'test-clip.wav')
 const AUDIT_LOG = path.join(__dirname, 'audit.log')
 
-const MODE = SLACK_TOKEN ? 'live' : 'demo'
+const MODE = fs.existsSync(SLACK_HELPER) ? 'live' : 'demo'
 let demoData = null
 try {
   demoData = JSON.parse(fs.readFileSync(path.join(__dirname, 'demo-data.json'), 'utf8'))
@@ -148,19 +153,50 @@ async function transcribe(pcmBuffer) {
 }
 
 // ---- Slack API (live mode only) ----
+// Every call goes through the connector helper, which attaches the authd
+// surrogate. The token itself is never in this process.
 async function slackApi(method, params = {}) {
-  const base = `${SLACK_API_BASE}/${method}`
-  if (method === 'chat.postMessage') {
-    const r = await fetch(base, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${SLACK_TOKEN}`, 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify(params),
+  return new Promise((resolve) => {
+    const proc = spawn('python3', [SLACK_HELPER, method, JSON.stringify(params)], { timeout: 30000 })
+    let out = ''
+    let err = ''
+    proc.stdout.on('data', (d) => { out += d.toString() })
+    proc.stderr.on('data', (d) => { err += d.toString() })
+    proc.on('error', () => resolve({ ok: false, error: 'slack-helper-error' }))
+    proc.on('close', (code) => {
+      try {
+        resolve(JSON.parse(out))
+      } catch {
+        resolve({ ok: false, error: 'slack-helper-bad-response', detail: err.slice(-200) || `exit ${code}` })
+      }
     })
-    return r.json()
+  })
+}
+
+let channelNameCache = null
+async function resolveChannelName(channelId) {
+  try {
+    if (!channelNameCache) {
+      const j = await slackApi('conversations.list', { types: 'public_channel', limit: 200 })
+      channelNameCache = {}
+      if (j.ok && j.channels) {
+        for (const c of j.channels) channelNameCache[c.id] = `#${c.name}`
+      }
+    }
+    return channelNameCache[channelId] || channelId
+  } catch {
+    return channelId
   }
-  const qs = new URLSearchParams(params).toString()
-  const r = await fetch(qs ? `${base}?${qs}` : base, { headers: { Authorization: `Bearer ${SLACK_TOKEN}` } })
-  return r.json()
+}
+
+async function resolveUserName(userId) {
+  try {
+    const j = await slackApi('users.info', { user: userId })
+    if (j.ok && j.user) {
+      return j.user.profile?.display_name || j.user.profile?.real_name || j.user.name || userId
+    }
+  } catch {}
+  return userId
 }
 
 async function liveTriage() {
@@ -198,7 +234,12 @@ async function liveTriage() {
   if (!candidates.length) return null
   candidates.sort((a, b) => Number(b.ts) - Number(a.ts))
   const t = candidates[0]
-  return { id: `live-${t.ts}`, channel: t.channel, channelName: t.channelName, sender: t.sender, text: t.text, ts: t.ts, time: new Date(Number(t.ts) * 1000).toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' }) }
+  // Resolve IDs to the names the glasses and the web page show.
+  const [channelName, sender] = await Promise.all([
+    t.channelName === 'DM' ? 'DM' : resolveChannelName(t.channel),
+    resolveUserName(t.sender),
+  ])
+  return { id: `live-${t.ts}`, channel: t.channel, channelName, sender, text: t.text, ts: t.ts, time: new Date(Number(t.ts) * 1000).toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' }) }
 }
 
 async function executeSend(hold) {
@@ -268,6 +309,10 @@ const server = http.createServer(async (req, res) => {
       const hold = holds.get(holdId)
       if (!hold) { sendJson(res, 404, { error: 'unknown-hold' }); return }
       if (hold.status === 'held' && Date.now() - hold.createdAt >= HOLD_MS) {
+        // Guard: mark it sending BEFORE awaiting, so the app's 500 ms polls
+        // cannot re-execute the same send while the Slack call is in flight.
+        // Without this, one send posted once per concurrent poll (3-4 copies).
+        hold.status = 'sending'
         await executeSend(hold)
       }
       sendJson(res, 200, { status: hold.status, ts: hold.ts || null, error: hold.error || null, auditId: hold.auditId })

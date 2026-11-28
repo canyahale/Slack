@@ -15,7 +15,11 @@ undo window, and an audit log.
   tickers and odds viewers). Slack Triage competes where nobody else is.
 - **A real write:** the 25%-weighted "read and write" score is decided by a message
   actually sent on a real Slack workspace, not a paper ledger or a local receipt.
-  The send path was proven end to end against a stub Slack API (see `server/stub.mjs`).
+  The send path is proven live: on 28 Nov 2026 a reply sent from the glasses
+  landed in a real thread in #slack-triage-demo (audit #17, verified in Slack),
+  after a 5-second undo hold. A one-send-one-reply guard was added the same day
+  after recording exposed a duplicate-post bug (fixed and verified: exactly one
+  reply per send).
 - **One decision, one screen:** usefulness on G2 is a glance that saves a phone-pull
   in the middle of work — not a dashboard.
 
@@ -41,8 +45,10 @@ Double-tap anywhere exits (root-page rule).
   every send is labelled on the lens as `DEMO MODE — Not sent to Slack`. Nothing is
   ever faked as sent.
 - **Slack connected → LIVE mode.** The backend reads the configured channels/DMs and
-  sends real `chat.postMessage` calls. The demo video was recorded in demo mode (see
-  below); connect a workspace and the same flow sends live.
+  sends real `chat.postMessage` calls. The demo video was recorded live
+  (`demo/slack-triage-demo-live.mp4`): a real thread, a real send, receipt
+  Audit #17. The original demo-mode recording (`demo/slack-triage-demo.mp4`)
+  is kept for reference.
 
 ## Voice honesty note
 
@@ -104,12 +110,15 @@ or the on-screen buttons; screenshots via `GET /api/screenshot/glasses`.
    From an app manifest → paste `server/slack-app-manifest.json` → pick the workspace.
 3. **Install the app** to the workspace and copy the **Bot User OAuth Token** (`xoxb-…`).
 4. **Invite the bot** to the channels/DMs it should watch (DMs: add the bot to the DM).
-5. **Start the backend with the token** (never commit it, never paste it in chat —
-   use the Secure Vault flow to hand it to the agent):
+5. **Start the backend with the channel list** (the token is never in env, a file
+   or a command argument — it lives in the registered Slack connection and
+   reaches Slack only through the connector helper the backend spawns,
+   overridable with `SLACK_HELPER=/path/to/slack-api.py`):
    ```bash
-   SLACK_BOT_TOKEN=xoxb-... SLACK_CHANNELS=C0123456789,C0987654321 SLACK_DM_USERS=U0123456789 node server/index.mjs
+   SLACK_CHANNELS=C0123456789,C0987654321 SLACK_DM_USERS=U0123456789 node server/index.mjs
    ```
-   Scope is hard: at most 2 channels + DMs, one demo workspace.
+   Scope is hard: at most 2 channels + DMs, one demo workspace. Without the
+   helper present the backend runs in demo mode (see above).
 6. **Optional STT upgrade:** set `OPENAI_API_KEY` to use OpenAI Whisper instead of
    local whisper.cpp, or `WHISPER_MODEL=/path/to/model.bin` for a bigger local model.
 
@@ -122,8 +131,9 @@ npx evenhub pack app.json dist -o slack-triage.ehpk
 
 ## Demo video
 
-`demo/slack-triage-demo.mp4` (≤3 min, 1280×720, narrated) — recorded live in the
-Even Hub simulator. YouTube link: _TBD — upload and paste here._
+`demo/slack-triage-demo-live.mp4` (80 s, 1280×720, narrated) — recorded live in
+the Even Hub simulator against a real Slack workspace: real thread, real send,
+receipt Audit #17. YouTube link: _TBD — upload and paste here._
 
 ## Judging weights (as published)
 
