@@ -309,7 +309,16 @@ const boot = await bridge.createStartUpPageContainer(
   }),
 )
 console.log('Page created:', boot === 0 ? 'success' : `failed (${boot})`)
-void loadTriage()
+if (boot !== 0) {
+  // No Even bridge (normal browser, e.g. the Vercel site): the lens
+  // container could not be created, so render the web frontend instead
+  // of leaving a blank page. On real glasses / in the simulator boot is 0
+  // and this branch never runs.
+  const { startWeb } = await import('./web')
+  startWeb()
+} else {
+  void loadTriage()
+}
 
 // --- events ---
 // Reads the event type out of one envelope. CLICK_EVENT is 0, and protobuf

@@ -62,6 +62,8 @@ app.json            Even Hub manifest (package com.everest.slacktriage)
 index.html          Companion page (runs in the phone WebView shell)
 src/                The glasses app (Vite + TypeScript, SDK 0.0.16)
   main.ts           State machine + screens + mic capture
+  boot.ts           Picks the glasses app or the web frontend (no bridge -> web)
+  web.ts            Web frontend for a normal browser (demo mode, never fakes a send)
   api.ts            Backend client (no keys in the app, ever)
   text.ts           42-column text wrapping for the lens
 server/             Node backend (no dependencies)
